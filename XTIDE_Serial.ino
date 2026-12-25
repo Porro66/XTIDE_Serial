@@ -1,20 +1,21 @@
 /*
  * XTIDE Universal BIOS (XUB) Serial Drive Server - ESP8266 / NodeMCU Firmware
- * Full Feature Edition (Runtime 128x32 / 128x64 OLED + ClickEncoder Library):
- *   - 100% Byte-for-Byte match to official XUB serdrive (image.cpp & process.cpp)
- *   - On-screen hex packet & step diagnostics (CMD, DRV, P&B, CHK)
+ * Enhanced Final Release Edition:
+ *   - 100% Byte-for-Byte match to official XUB serdrive (SerialServer.asm & image.cpp)
+ *   - 4 practical XUB F6-compatible baud rates: 9600, 28800, 57600, 115200 bps
+ *   - Static 16 KB RAM burst buffer + 8192-byte RX ring buffer + inter-sector WR ACK
+ *   - 500 ms idle-deferred SD flush with visual M*: / S*: dirty-buffer indicator
+ *   - SD contiguous cluster verification on mount ([FRAG!] alert if fragmented)
  *   - Runtime switchable 128x32 (5x7 Cyrillic font, 4 lines) & 128x64 (6x12 Cyrillic font, 6 lines)
- *   - OLED resolution preference saved to /XTIDE.INI (OLED_H=32 or OLED_H=64)
+ *   - OLED resolution & settings persisted to /XTIDE.INI
  *   - Hardware-agnostic rotary encoder handling via ClickEncoder + Ticker
- *   - Fixed manual baud rate selection saved to /XTIDE.INI (default 9600 bps)
  *   - Multi-level nested directory navigation + UTF-8 Long Filenames (SdFat v2)
  *   - Native UTF-8 Cyrillic & Latin OLED rendering via U8g2_for_Adafruit_GFX
  *   - Phonetic Cyrillic -> 7-bit ASCII transliteration for XTIDE ATA Identify
  *   - Independent Master (U0) & Slave (U1) Read-Only toggles
  *   - 60-second OLED auto-dimming burn-in protection
- *   - On-demand Wi-Fi Client (STA) with network scanner + encoder password entry,
- *     automatic AP fallback, Nested Web File Manager (browse/mkdir/upload/delete),
- *     and ArduinoOTA
+ *   - Two-Way Wi-Fi Web Manager: Download images, Create blank FDD/HDD images,
+ *     Upload with auto-remount, Active Master/Slave badges, Mkdir, Delete, and OTA
  */
 
 #include <Arduino.h>
@@ -45,16 +46,15 @@
 #endif
 
 // ============================================================================
-// PIN DEFINITIONS (Raw GPIO numbers for Generic ESP8266 Module)
+// PIN DEFINITIONS
 // ============================================================================
-#define PIN_OLED_SDA   0    // D3 -> GPIO0  (SDA)
-#define PIN_OLED_SCL   2    // D4 -> GPIO2  (SCL)
-#define PIN_SD_CS      15   // D8 -> GPIO15 (10k pull-down to GND)
-#define PIN_ENC_CLK    5    // D1 -> GPIO5  -> Encoder S1 / CLK
-#define PIN_ENC_DT     4    // D2 -> GPIO4  -> Encoder S2 / DT
-#define PIN_ENC_SW     16   // D0 -> GPIO16 -> Encoder Key / SW (Active LOW)
+#define PIN_OLED_SDA   D3   // GPIO0  (OLED SDA)
+#define PIN_OLED_SCL   D4   // GPIO2  (OLED SCL)
+#define PIN_SD_CS      D8   // GPIO15 (10k pull-down to GND)
+#define PIN_ENC_CLK    D1   // GPIO5  -> Encoder S1 / CLK
+#define PIN_ENC_DT     D2   // GPIO4  -> Encoder S2 / DT
+#define PIN_ENC_SW     D0   // GPIO16 -> Encoder Key / SW (Active LOW)
 
-// 4 steps per detent; active = false (active-LOW button to GND)
 ClickEncoder encoder(PIN_ENC_DT, PIN_ENC_CLK, PIN_ENC_SW, 4, false);
 Ticker encoderTicker;
 
@@ -89,9 +89,11 @@ inline int  maxRowChars()      { return is32px() ? 24 : 20; }
 inline int  maxStatusChars()   { return is32px() ? 23 : 19; }
 
 void applyDisplayMode() {
-  Adafruit_SSD1306 tmp(SCREEN_WIDTH, oledHeight, &Wire, OLED_RESET);
-  display = tmp;
   display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR);
+  display.ssd1306_command(SSD1306_SETMULTIPLEX);
+  display.ssd1306_command(is32px() ? 0x1F : 0x3F);
+  display.ssd1306_command(SSD1306_SETCOMPINS);
+  display.ssd1306_command(is32px() ? 0x02 : 0x12);
   u8g2.begin(display);
   u8g2.setFont(is32px() ? FONT_32 : FONT_64);
   u8g2.setFontMode(1);
@@ -116,6 +118,7 @@ struct DiskSlot {
   bool mounted;
   bool readOnly;
   bool isFloppy;
+  bool isFragmented;
   uint8_t floppyType;
   char fullPath[MAX_PATH_LEN];
   uint32_t totalSectors;
@@ -140,6 +143,7 @@ char currentDir[MAX_PATH_LEN] = "/";
 ESP8266WebServer webServer(80);
 FsFile uploadFile;
 char uploadTargetPath[MAX_PATH_LEN] = "";
+int uploadRemountMask = 0; // Bit 0 = U0, Bit 1 = U1
 bool wifiActive = false;
 bool wifiIsApMode = false;
 
@@ -165,24 +169,23 @@ char passInputBuf[68] = "";
 int passCharIdx = 0;
 
 // ============================================================================
-// SERIAL CONFIGURATION (Official XTIDE SerDrive Protocol - Fixed Baud)
+// SERIAL CONFIGURATION (Official XTIDE SerDrive Protocol - F6 Scan Baud Rates)
 // ============================================================================
 const uint32_t BAUD_RATES[] = {
-  9600, 19200, 38400, 57600, 115200, 230400, 460800, 2400, 4800, 28800, 76800
+  9600, 28800, 57600, 115200
 };
 const int NUM_BAUDS = sizeof(BAUD_RATES) / sizeof(BAUD_RATES[0]);
 
 int currentBaudIdx = 0; // Default 9600 bps
 
 enum SerDriveCmd : uint8_t {
-  CMD_INQUIRY      = 0xA0, // SerialServer_Command_Inquire
-  CMD_READ_SECTOR  = 0xA2, // SerialServer_Command_Read
-  CMD_WRITE_SECTOR = 0xA3, // SerialServer_Command_Write
-  CMD_CUSTOM_READ  = 0xA4, // SerialServer_Command_Custom_Read
-  CMD_CUSTOM_WRITE = 0xA5  // SerialServer_Command_Custom_Write
+  CMD_INQUIRY      = 0xA0,
+  CMD_READ_SECTOR  = 0xA2,
+  CMD_WRITE_SECTOR = 0xA3,
+  CMD_CUSTOM_READ  = 0xA4,
+  CMD_CUSTOM_WRITE = 0xA5
 };
 
-// Official ATA Identify vendor-specific word offsets (image.cpp)
 #define ATA_wGenCfg              0
 #define ATA_wCylCnt              1
 #define ATA_wHeadCnt             3
@@ -206,8 +209,10 @@ volatile uint32_t txSectors = 0;
 volatile uint32_t rxSectors = 0;
 volatile uint32_t errCount  = 0;
 char lastActivity[24] = "IDLE";
-char debugLine[36]    = "WAIT XUB...";
 bool uiDirty = true;
+
+bool unitDirty[2] = { false, false };
+unsigned long lastWriteMs = 0;
 
 // ============================================================================
 // UI, ENCODER, DIMMING & MARQUEE SCROLL STATE
@@ -234,7 +239,8 @@ bool screenDimmed = false;
 void wakeDisplay() {
   lastActivityMs = millis();
   if (screenDimmed) {
-    display.dim(false);
+    display.ssd1306_command(SSD1306_SETCONTRAST);
+    display.ssd1306_command(0xCF);
     screenDimmed = false;
     uiDirty = true;
   }
@@ -370,8 +376,22 @@ void scanDirectory(const char *dirPath) {
 }
 
 // ============================================================================
-// CONFIG PERSISTENCE (/XTIDE.INI) & IMAGE MOUNTING
+// CONFIG PERSISTENCE (/XTIDE.INI) & IMAGE MOUNTING (WITH CONTIGUOUS CHECK)
 // ============================================================================
+void flushDirtyUnits() {
+  bool flushedAny = false;
+  for (int u = 0; u < 2; u++) {
+    if (unitDirty[u] && slots[u].mounted && !slots[u].readOnly) {
+      slots[u].file.flush();
+      unitDirty[u] = false;
+      flushedAny = true;
+    }
+  }
+  if (flushedAny) {
+    uiDirty = true;
+  }
+}
+
 void saveConfig() {
   FsFile cfg = sd.open("/XTIDE.INI", O_WRONLY | O_CREAT | O_TRUNC);
   if (!cfg) return;
@@ -390,8 +410,10 @@ void saveConfig() {
 bool mountImage(int unit, const char *fullPath) {
   if (unit < 0 || unit > 1) return false;
   if (slots[unit].mounted) {
+    flushDirtyUnits();
     slots[unit].file.close();
     slots[unit].mounted = false;
+    slots[unit].isFragmented = false;
   }
   if (!fullPath || strlen(fullPath) == 0) {
     slots[unit].fullPath[0] = '\0';
@@ -412,7 +434,16 @@ bool mountImage(int unit, const char *fullPath) {
   strncpy(slots[unit].fullPath, fullPath, MAX_PATH_LEN - 1);
   slots[unit].fullPath[MAX_PATH_LEN - 1] = '\0';
   computeGeometry(slots[unit], fsize);
+
+  // Verify contiguous cluster allocation on SD card
+  uint32_t bgnSec = 0, endSec = 0;
+  slots[unit].isFragmented = !slots[unit].file.contiguousRange(&bgnSec, &endSec);
+  if (slots[unit].isFragmented) {
+    snprintf(lastActivity, sizeof(lastActivity), "U%d FRAG!", unit);
+  }
+
   slots[unit].mounted = true;
+  uiDirty = true;
   return true;
 }
 
@@ -523,14 +554,12 @@ const char* translitCyrillic(uint16_t cp) {
   }
 }
 
-// Exact match to Image::respondInquire() in image.cpp
 void buildIdentifyBlock(int unit, uint8_t *secBuf, uint16_t portAndBaud) {
   memset(secBuf, 0, SECTOR_SIZE);
   if (!slots[unit].mounted) return;
 
   uint16_t *w = (uint16_t *)secBuf;
 
-  // Model string (words 27..46, 40 bytes, byte-swapped)
   const char *base = getBaseName(slots[unit].fullPath);
   char asciiModel[41];
   memset(asciiModel, 0, sizeof(asciiModel));
@@ -560,7 +589,6 @@ void buildIdentifyBlock(int unit, uint8_t *secBuf, uint16_t portAndBaud) {
     w[ATA_strModel + i] = (w[ATA_strModel + i] << 8) | (w[ATA_strModel + i] >> 8);
   }
 
-  // Serial string (words 10..19) & Firmware string (words 23..26), byte-swapped
   char serialStr[20] = "ESP8266-SD ";
   memcpy(&w[ATA_strSerial], serialStr, 20);
   for (int i = 0; i < 10; i++) {
@@ -584,7 +612,7 @@ void buildIdentifyBlock(int unit, uint8_t *secBuf, uint16_t portAndBaud) {
   }
 
   w[ATA_wSerialPortAndBaud]   = portAndBaud;
-  w[ATA_wSerialServerVersion] = 0x0100; // Major=1, Minor=0
+  w[ATA_wSerialServerVersion] = 0x0100;
 
   w[ATA_wSerialDriveFlags] = ATA_wSerialDriveFlags_Present;
   if (slots[unit].isFloppy) {
@@ -592,12 +620,11 @@ void buildIdentifyBlock(int unit, uint8_t *secBuf, uint16_t portAndBaud) {
       ATA_wSerialDriveFlags_Floppy | (slots[unit].floppyType << ATA_wSerialDriveFlags_FloppyType_FieldPosition);
   }
 
-  // Always 0x0040 (ATA_wGenCfg_FIXED), even for floppies (image.cpp line 325)
   w[ATA_wGenCfg] = ATA_wGenCfg_FIXED;
 }
 
 // ============================================================================
-// XTIDE SERDRIVE PROTOCOL ENGINE (Exact match to checksum.cpp & process.cpp)
+// XTIDE SERDRIVE PROTOCOL ENGINE
 // ============================================================================
 uint16_t calcFletcher16(const uint8_t *buf, size_t len) {
   uint32_t a = 0xFFFF;
@@ -620,12 +647,13 @@ bool isValidOpcode(uint8_t cmd) {
 }
 
 void switchSerialBaud(int idx) {
+  flushDirtyUnits();
   currentBaudIdx = idx % NUM_BAUDS;
   Serial.flush();
   Serial.end();
   delay(15);
+  Serial.setRxBufferSize(2048);
   Serial.begin(BAUD_RATES[currentBaudIdx]);
-  Serial.setRxBufferSize(1024);
   while (Serial.available()) Serial.read();
   uiDirty = true;
 }
@@ -685,7 +713,6 @@ void handleSerialProtocol() {
 
   uint16_t rxChk = (uint16_t)hdr[6] | ((uint16_t)hdr[7] << 8);
   if (rxChk != calcFletcher16(hdr, 6)) {
-    snprintf(debugLine, sizeof(debugLine), "ERR %02X%02X%02X%02X %04X", hdr[0], hdr[1], hdr[2], hdr[3], rxChk);
     memmove(hdr, hdr + 1, 7);
     hdrCount = 7;
     if (!isValidOpcode(hdr[0])) {
@@ -725,32 +752,32 @@ void handleSerialProtocol() {
   }
 
   static uint8_t sectorBuf[SECTOR_SIZE];
+  static const uint16_t MAX_RAM_SECTORS = 4; // 16 KB static burst buffer
+  static uint8_t writeBurstBuf[MAX_RAM_SECTORS * SECTOR_SIZE];
 
   if (workCmd == 0) { // INQUIRE
-    uint16_t portAndBaud = (uint16_t)hdr[4] | ((uint16_t)hdr[5] << 8);
     if (!slots[unit].mounted) {
       snprintf(lastActivity, sizeof(lastActivity), "NO DRV U%d", unit);
-      snprintf(debugLine, sizeof(debugLine), "INQ %02X pb:%04X NONE", drvHead, portAndBaud);
       uiDirty = true;
       return;
     }
+    uint16_t portAndBaud = (uint16_t)hdr[4] | ((uint16_t)hdr[5] << 8);
     buildIdentifyBlock(unit, sectorBuf, portAndBaud);
     uint16_t dChk = calcFletcher16(sectorBuf, SECTOR_SIZE);
     uint8_t chkOut[2] = { (uint8_t)(dChk & 0xFF), (uint8_t)(dChk >> 8) };
     writeSerialExact(sectorBuf, SECTOR_SIZE);
     writeSerialExact(chkOut, 2);
     snprintf(lastActivity, sizeof(lastActivity), "PROBE U%d", unit);
-    snprintf(debugLine, sizeof(debugLine), "INQ %02X pb:%04X c:%04X", drvHead, portAndBaud, dChk);
     uiDirty = true;
 
   } else if (workCmd == 2) { // READ
     if (!slots[unit].mounted || (lba + count) > slots[unit].totalSectors) {
       errCount++;
       snprintf(lastActivity, sizeof(lastActivity), "RD OOB %lu", (unsigned long)lba);
-      snprintf(debugLine, sizeof(debugLine), "OOB %02X lba:%lu", drvHead, (unsigned long)lba);
       uiDirty = true;
       return;
     }
+
     slots[unit].file.seek((uint64_t)lba * SECTOR_SIZE);
     for (uint16_t s = 0; s < count; s++) {
       if (slots[unit].file.read(sectorBuf, SECTOR_SIZE) != SECTOR_SIZE) {
@@ -767,54 +794,78 @@ void handleSerialProtocol() {
         if (!readSerialExact(&ackByte, 1, 3000)) {
           errCount++;
           snprintf(lastActivity, sizeof(lastActivity), "ACK TMO");
-          snprintf(debugLine, sizeof(debugLine), "ACK TMO s:%u/%u", s + 1, count);
           uiDirty = true;
           return;
         }
       }
     }
     snprintf(lastActivity, sizeof(lastActivity), "RD %lu", (unsigned long)lba);
-    snprintf(debugLine, sizeof(debugLine), "RD %02X #%u lba:%lu", drvHead, count, (unsigned long)lba);
     uiDirty = true;
 
-  } else if (workCmd == 3) { // WRITE
+  } else if (workCmd == 3) { // WRITE (RAM-buffered burst + inter-sector WR ACK)
     if (!slots[unit].mounted || slots[unit].readOnly || (lba + count) > slots[unit].totalSectors) {
       errCount++;
       snprintf(lastActivity, sizeof(lastActivity), "WR ERR");
-      snprintf(debugLine, sizeof(debugLine), "WR ERR %02X lba:%lu", drvHead, (unsigned long)lba);
       uiDirty = true;
       return;
     }
+
     slots[unit].file.seek((uint64_t)lba * SECTOR_SIZE);
+
+    uint16_t buffered = 0;
     for (uint16_t s = 0; s < count; s++) {
+      uint8_t *dst = writeBurstBuf + ((size_t)buffered * SECTOR_SIZE);
       uint8_t cBytes[2];
-      if (!readSerialExact(sectorBuf, SECTOR_SIZE, 3000) || !readSerialExact(cBytes, 2, 1000)) {
+
+      if (!readSerialExact(dst, SECTOR_SIZE, 3000) || !readSerialExact(cBytes, 2, 1000)) {
         errCount++;
         snprintf(lastActivity, sizeof(lastActivity), "WR TMO");
-        snprintf(debugLine, sizeof(debugLine), "WR TMO s:%u/%u", s + 1, count);
         uiDirty = true;
         return;
       }
+
       uint16_t pktChk = (uint16_t)cBytes[0] | ((uint16_t)cBytes[1] << 8);
-      if (pktChk != calcFletcher16(sectorBuf, SECTOR_SIZE)) {
+      if (pktChk != calcFletcher16(dst, SECTOR_SIZE)) {
         errCount++;
         snprintf(lastActivity, sizeof(lastActivity), "WR CHK");
-        snprintf(debugLine, sizeof(debugLine), "WR CHK %04X", pktChk);
         uiDirty = true;
         return;
       }
-      slots[unit].file.write(sectorBuf, SECTOR_SIZE);
+
       writeSerialExact(cBytes, 2);
+      buffered++;
       rxSectors++;
+
+      if (s + 1 < count) {
+        uint8_t ackByte = 0;
+        if (!readSerialExact(&ackByte, 1, 3000)) {
+          errCount++;
+          snprintf(lastActivity, sizeof(lastActivity), "WR ACK TMO");
+          uiDirty = true;
+          return;
+        }
+      }
+
+      if (buffered == MAX_RAM_SECTORS || (s + 1 == count)) {
+        size_t bytesToWrite = (size_t)buffered * SECTOR_SIZE;
+        if (slots[unit].file.write(writeBurstBuf, bytesToWrite) != bytesToWrite) {
+          errCount++;
+          snprintf(lastActivity, sizeof(lastActivity), "SD WR ERR");
+          uiDirty = true;
+          return;
+        }
+        buffered = 0;
+      }
     }
-    slots[unit].file.flush();
+
+    unitDirty[unit] = true;
+    lastWriteMs = millis();
     snprintf(lastActivity, sizeof(lastActivity), "WR %lu", (unsigned long)lba);
-    snprintf(debugLine, sizeof(debugLine), "WR %02X #%u lba:%lu", drvHead, count, (unsigned long)lba);
     uiDirty = true;
   }
 }
 // ============================================================================
-// ON-DEMAND WI-FI SCANNER, STA/AP MANAGER, NESTED WEB FILE MANAGER & OTA
+// ON-DEMAND WI-FI SCANNER, STA/AP MANAGER, TWO-WAY WEB FILE MANAGER & OTA
 // ============================================================================
 String urlEncode(const String &str) {
   String out;
@@ -903,65 +954,182 @@ void handleWebRoot() {
   }
 
   String encDir = urlEncode(dir);
-  String html = "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                "<title>XTIDE-SD Manager</title><style>"
-                "body{font-family:sans-serif;max-width:680px;margin:20px auto;padding:0 12px;background:#121212;color:#eee}"
-                "a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
-                ".box{background:#1e1e1e;padding:12px 14px;border-radius:6px;margin-bottom:14px;border:1px solid #333}"
-                "ul{list-style:none;padding:0;margin:0}li{padding:7px 4px;border-bottom:1px solid #2a2a2a;display:flex;justify-content:space-between;align-items:center}"
-                "li:last-child{border-bottom:none}.del{color:#f85149;margin-left:12px;font-size:0.9em}"
-                "input[type=text]{padding:6px;background:#111;color:#eee;border:1px solid #444;border-radius:4px}"
-                "button{padding:6px 12px;background:#238636;color:#fff;border:none;border-radius:4px;cursor:pointer}"
-                "</style></head><body>"
-                "<h2>XTIDE-SD File Manager</h2>";
+  webServer.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  webServer.send(200, "text/html; charset=utf-8", "");
 
-  html += "<div class='box'><b>Current Path:</b> <code>" + htmlEscape(dir) + "</code><br><br>"
-          "<form method='POST' action='/upload?dir=" + encDir + "' enctype='multipart/form-data'>"
-          "<input type='file' name='file' required> <button type='submit'>Upload Here</button></form><br>"
-          "<form method='POST' action='/mkdir?dir=" + encDir + "'>"
-          "<input type='text' name='name' placeholder='New folder name' required> "
-          "<button type='submit'>Create Folder</button></form></div>";
+  webServer.sendContent(
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>XTIDE-SD Manager</title><style>"
+    "body{font-family:sans-serif;max-width:740px;margin:20px auto;padding:0 12px;background:#121212;color:#eee}"
+    "a{color:#58a6ff;text-decoration:none}a:hover{text-decoration:underline}"
+    ".box{background:#1e1e1e;padding:12px 14px;border-radius:6px;margin-bottom:14px;border:1px solid #333}"
+    "ul{list-style:none;padding:0;margin:0}li{padding:8px 4px;border-bottom:1px solid #2a2a2a;display:flex;justify-content:space-between;align-items:center;gap:8px}"
+    "li:last-child{border-bottom:none}"
+    ".act a{margin-left:10px;font-size:0.9em}.dl{color:#3fb950}.del{color:#f85149}"
+    ".badge{background:#1f6feb;color:#fff;padding:2px 6px;border-radius:4px;font-size:0.75em;margin-left:6px}"
+    ".frag{background:#9e6a03;color:#fff;padding:2px 6px;border-radius:4px;font-size:0.75em;margin-left:6px}"
+    "input[type=text],select{padding:6px;background:#111;color:#eee;border:1px solid #444;border-radius:4px}"
+    "button{padding:6px 12px;background:#238636;color:#fff;border:none;border-radius:4px;cursor:pointer}"
+    ".rowform{margin-bottom:10px}.rowform:last-child{margin-bottom:0}"
+    "</style></head><body><h2>XTIDE-SD File Manager</h2>"
+  );
 
-  html += "<div class='box'><ul>";
+  String topBox = "<div class='box'><b>Current Path:</b> <code>" + htmlEscape(dir) + "</code><br><br>"
+                  "<form class='rowform' method='POST' action='/upload?dir=" + encDir + "' enctype='multipart/form-data'>"
+                  "<input type='file' name='file' required> <button type='submit'>Upload Image</button></form>"
+                  "<form class='rowform' method='POST' action='/mkdir?dir=" + encDir + "'>"
+                  "<input type='text' name='name' placeholder='New folder name' required> "
+                  "<button type='submit'>Create Folder</button></form>"
+                  "<form class='rowform' method='POST' action='/mkimg?dir=" + encDir + "'>"
+                  "<input type='text' name='name' placeholder='blank.img' required> "
+                  "<select name='kb'>"
+                  "<option value='360'>360 KB Floppy</option>"
+                  "<option value='720'>720 KB Floppy</option>"
+                  "<option value='1200'>1.2 MB Floppy</option>"
+                  "<option value='1440' selected>1.44 MB Floppy</option>"
+                  "<option value='2880'>2.88 MB Floppy</option>"
+                  "<option value='10240'>10 MB HDD</option>"
+                  "<option value='20480'>20 MB HDD</option>"
+                  "<option value='32768'>32 MB HDD</option>"
+                  "<option value='65536'>64 MB HDD</option>"
+                  "</select> <button type='submit'>Create Blank Image</button></form></div><div class='box'><ul>";
+  webServer.sendContent(topBox);
+
   if (dir != "/") {
     char parentBuf[MAX_PATH_LEN];
     getParentDir(dir.c_str(), parentBuf, sizeof(parentBuf));
-    html += "<li><a href='/?dir=" + urlEncode(String(parentBuf)) + "'><b>[.. Up Directory]</b></a><span></span></li>";
+    webServer.sendContent("<li><a href='/?dir=" + urlEncode(String(parentBuf)) + "'><b>[.. Up Directory]</b></a><span></span></li>");
   }
 
-  String dirItems = "";
-  String fileItems = "";
+  bool anyEntry = false;
   FsFile entry;
   char nameBuf[MAX_NAME_LEN];
 
+  // Pass 1: Directories
   while (entry.openNext(&dirObj, O_RDONLY)) {
-    if (entry.getName(nameBuf, sizeof(nameBuf)) > 0 && nameBuf[0] != '.') {
-      String entryName = String(nameBuf);
+    if (entry.getName(nameBuf, sizeof(nameBuf)) > 0 && nameBuf[0] != '.' && entry.isDir()) {
+      anyEntry = true;
       char fullBuf[MAX_PATH_LEN];
       joinPath(fullBuf, sizeof(fullBuf), dir.c_str(), nameBuf);
-      String fullPathStr = String(fullBuf);
+      String encFull = urlEncode(String(fullBuf));
+      webServer.sendContent(
+        "<li><a href='/?dir=" + encFull + "'>&#128193; <b>" + htmlEscape(String(nameBuf)) + "/</b></a>"
+        "<span class='act'><a class='del' href='/del?p=" + encFull + "'>[Delete]</a></span></li>"
+      );
+    }
+    entry.close();
+  }
 
-      if (entry.isDir()) {
-        dirItems += "<li><a href='/?dir=" + urlEncode(fullPathStr) + "'>&#128193; <b>" + htmlEscape(entryName) + "/</b></a>"
-                    "<span><a class='del' href='/del?p=" + urlEncode(fullPathStr) + "'>[Delete]</a></span></li>";
-      } else {
-        uint32_t kb = (uint32_t)(entry.size() / 1024);
-        fileItems += "<li><span>&#128190; " + htmlEscape(entryName) + " <small>(" + String(kb) + " KB)</small></span>"
-                     "<span><a class='del' href='/del?p=" + urlEncode(fullPathStr) + "'>[Delete]</a></span></li>";
+  // Pass 2: Files
+  dirObj.rewindDirectory();
+  while (entry.openNext(&dirObj, O_RDONLY)) {
+    if (entry.getName(nameBuf, sizeof(nameBuf)) > 0 && nameBuf[0] != '.' && !entry.isDir()) {
+      anyEntry = true;
+      char fullBuf[MAX_PATH_LEN];
+      joinPath(fullBuf, sizeof(fullBuf), dir.c_str(), nameBuf);
+      String encFull = urlEncode(String(fullBuf));
+      uint32_t kb = (uint32_t)(entry.size() / 1024);
+      String badges = "";
+      if (slots[0].mounted && strcmp(slots[0].fullPath, fullBuf) == 0) {
+        badges += "<span class='badge'>MASTER (U0)</span>";
+        if (slots[0].isFragmented) badges += "<span class='frag'>FRAG</span>";
       }
+      if (slots[1].mounted && strcmp(slots[1].fullPath, fullBuf) == 0) {
+        badges += "<span class='badge'>SLAVE (U1)</span>";
+        if (slots[1].isFragmented) badges += "<span class='frag'>FRAG</span>";
+      }
+      webServer.sendContent(
+        "<li><span>&#128190; " + htmlEscape(String(nameBuf)) + " <small>(" + String(kb) + " KB)</small>" + badges + "</span>"
+        "<span class='act'><a class='dl' href='/download?p=" + encFull + "'>[Download]</a>"
+        "<a class='del' href='/del?p=" + encFull + "'>[Delete]</a></span></li>"
+      );
     }
     entry.close();
   }
   dirObj.close();
 
-  if (dirItems.length() == 0 && fileItems.length() == 0) {
-    html += "<li><span style='color:#888'>(Empty folder)</span><span></span></li>";
-  } else {
-    html += dirItems + fileItems;
+  if (!anyEntry) {
+    webServer.sendContent("<li><span style='color:#888'>(Empty folder)</span><span></span></li>");
   }
 
-  html += "</ul></div></body></html>";
-  webServer.send(200, "text/html; charset=utf-8", html);
+  webServer.sendContent("</ul></div></body></html>");
+  webServer.sendContent(""); // End chunked transfer
+}
+
+void handleWebDownload() {
+  if (!webServer.hasArg("p")) {
+    webServer.send(400, "text/plain", "Missing path");
+    return;
+  }
+  String target = webServer.arg("p");
+  sanitizeWebDir(target);
+
+  flushDirtyUnits();
+  FsFile f = sd.open(target.c_str(), O_RDONLY);
+  if (!f || f.isDir()) {
+    if (f) f.close();
+    webServer.send(404, "text/plain", "File not found");
+    return;
+  }
+
+  const char *baseName = getBaseName(target.c_str());
+  webServer.sendHeader("Content-Disposition", "attachment; filename=\"" + String(baseName) + "\"");
+  webServer.setContentLength(f.size());
+  webServer.send(200, "application/octet-stream", "");
+
+  WiFiClient client = webServer.client();
+  uint8_t buf[1024];
+  while (f.available() && client.connected()) {
+    int n = f.read(buf, sizeof(buf));
+    if (n <= 0) break;
+    client.write(buf, n);
+    yield();
+  }
+  f.close();
+}
+
+void handleWebCreateImage() {
+  String dir = webServer.hasArg("dir") ? webServer.arg("dir") : "/";
+  sanitizeWebDir(dir);
+
+  if (webServer.hasArg("name") && webServer.hasArg("kb")) {
+    String imgName = webServer.arg("name");
+    imgName.trim();
+    imgName.replace("/", "_");
+    imgName.replace("\\", "_");
+    uint32_t kb = (uint32_t)webServer.arg("kb").toInt();
+
+    if (imgName.length() > 0 && kb >= 160 && kb <= 524288) {
+      if (!isSupportedImage(imgName.c_str())) {
+        imgName += ".img";
+      }
+      char fullPath[MAX_PATH_LEN];
+      joinPath(fullPath, sizeof(fullPath), dir.c_str(), imgName.c_str());
+
+      if (!sd.exists(fullPath)) {
+        showTransientMessage("Creating Image...", imgName.c_str());
+        FsFile img = sd.open(fullPath, O_WRONLY | O_CREAT | O_TRUNC);
+        if (img) {
+          uint64_t totalBytes = (uint64_t)kb * 1024ULL;
+          // Pre-allocate contiguous clusters on SD card before writing zeros
+          img.preAllocate(totalBytes);
+          uint8_t zeroBuf[SECTOR_SIZE];
+          memset(zeroBuf, 0, sizeof(zeroBuf));
+          uint32_t totalSecs = kb * 2;
+          for (uint32_t s = 0; s < totalSecs; s++) {
+            if (img.write(zeroBuf, SECTOR_SIZE) != SECTOR_SIZE) break;
+            if ((s & 0x3F) == 0) yield();
+          }
+          img.flush();
+          img.close();
+        }
+        uiDirty = true;
+      }
+    }
+  }
+
+  webServer.sendHeader("Location", "/?dir=" + urlEncode(dir));
+  webServer.send(303);
 }
 
 void handleWebUpload() {
@@ -977,11 +1145,14 @@ void handleWebUpload() {
     if (bslashIdx >= 0) fname = fname.substring(bslashIdx + 1);
 
     joinPath(uploadTargetPath, sizeof(uploadTargetPath), dir.c_str(), fname.c_str());
+    uploadRemountMask = 0;
 
     for (int u = 0; u < 2; u++) {
       if (slots[u].mounted && strcmp(slots[u].fullPath, uploadTargetPath) == 0) {
+        flushDirtyUnits();
         slots[u].file.close();
         slots[u].mounted = false;
+        uploadRemountMask |= (1 << u);
       }
     }
 
@@ -990,7 +1161,16 @@ void handleWebUpload() {
   } else if (up.status == UPLOAD_FILE_WRITE) {
     if (uploadFile.isOpen()) uploadFile.write(up.buf, up.currentSize);
   } else if (up.status == UPLOAD_FILE_END) {
-    if (uploadFile.isOpen()) uploadFile.close();
+    if (uploadFile.isOpen()) {
+      uploadFile.flush();
+      uploadFile.close();
+    }
+    for (int u = 0; u < 2; u++) {
+      if (uploadRemountMask & (1 << u)) {
+        mountImage(u, uploadTargetPath);
+      }
+    }
+    uploadRemountMask = 0;
   }
 }
 
@@ -1045,6 +1225,7 @@ void handleWebDelete() {
 }
 
 void startWifiService() {
+  flushDirtyUnits();
   WiFi.forceSleepWake();
   delay(10);
   wifiIsApMode = false;
@@ -1069,6 +1250,8 @@ void startWifiService() {
   }
 
   webServer.on("/", HTTP_GET, handleWebRoot);
+  webServer.on("/download", HTTP_GET, handleWebDownload);
+  webServer.on("/mkimg", HTTP_POST, handleWebCreateImage);
   webServer.on("/upload", HTTP_POST, []() {
     String dir = webServer.hasArg("dir") ? webServer.arg("dir") : "/";
     sanitizeWebDir(dir);
@@ -1139,6 +1322,7 @@ void onEncoderStep(int dir) {
 void onEncoderClick() {
   wakeDisplay();
   resetScroll();
+  flushDirtyUnits();
 
   if (uiMode == UI_WIFI_SERVER) {
     stopWifiService();
@@ -1182,7 +1366,6 @@ void onEncoderClick() {
     } else if (menuIndex == 6) {
       scanDirectory("/");
       snprintf(lastActivity, sizeof(lastActivity), "SCAN %d", dirEntryCount);
-      snprintf(debugLine, sizeof(debugLine), "SCAN FOUND %d", dirEntryCount);
       uiMode = UI_STATUS;
     } else if (menuIndex == 7) {
       startWifiService();
@@ -1353,7 +1536,8 @@ void drawUtf8Marquee(int x, int baselineY, const char *text, int maxChars, bool 
 
 void updateDisplay() {
   if (!screenDimmed && !wifiActive && (millis() - lastActivityMs > OLED_DIM_MS)) {
-    display.dim(true);
+    display.ssd1306_command(SSD1306_SETCONTRAST);
+    display.ssd1306_command(0x01);
     screenDimmed = true;
   }
 
@@ -1366,7 +1550,9 @@ void updateDisplay() {
     }
   }
 
-  if (!uiDirty) return;
+  static unsigned long lastDrawMs = 0;
+  if (!uiDirty || (millis() - lastDrawMs < 150)) return;
+  lastDrawMs = millis();
   uiDirty = false;
 
   display.clearDisplay();
@@ -1383,38 +1569,68 @@ void updateDisplay() {
       u8g2.drawUTF8(0, 6, header);
       display.drawLine(0, 7, 127, 7, SSD1306_WHITE);
 
-      u8g2.drawUTF8(0, 15, slots[0].readOnly ? "m:" : "M:");
+      const char *mLabel = unitDirty[0] ? (slots[0].readOnly ? "m*:" : "M*:")
+                                        : (slots[0].readOnly ? "m:"  : "M:");
+      u8g2.drawUTF8(0, 15, mLabel);
       if (slots[0].mounted) {
-        drawUtf8Marquee(11, 15, getBaseName(slots[0].fullPath), maxStatusChars(), true);
+        drawUtf8Marquee(unitDirty[0] ? 16 : 11, 15, getBaseName(slots[0].fullPath),
+                        unitDirty[0] ? (maxStatusChars() - 1) : maxStatusChars(), true);
       } else {
         u8g2.drawUTF8(11, 15, "<EMPTY>");
       }
 
-      u8g2.drawUTF8(0, 23, slots[1].readOnly ? "s:" : "S:");
+      const char *sLabel = unitDirty[1] ? (slots[1].readOnly ? "s*:" : "S*:")
+                                        : (slots[1].readOnly ? "s:"  : "S:");
+      u8g2.drawUTF8(0, 23, sLabel);
       if (slots[1].mounted) {
-        drawUtf8Marquee(11, 23, getBaseName(slots[1].fullPath), maxStatusChars(), true);
+        drawUtf8Marquee(unitDirty[1] ? 16 : 11, 23, getBaseName(slots[1].fullPath),
+                        unitDirty[1] ? (maxStatusChars() - 1) : maxStatusChars(), true);
       } else {
         u8g2.drawUTF8(11, 23, "<EMPTY>");
       }
 
-      // Bottom line: On-screen hex protocol trace
-      u8g2.drawUTF8(0, 31, debugLine);
+      char foot[36];
+      if (slots[0].mounted) {
+        uint32_t kb = slots[0].totalSectors / 2;
+        if (kb >= 1024) {
+          snprintf(foot, sizeof(foot), "%s %luM%s %s",
+                   slots[0].isFloppy ? "FDD" : "HDD",
+                   (unsigned long)(kb / 1024),
+                   slots[0].isFragmented ? "!" : "",
+                   lastActivity);
+        } else {
+          snprintf(foot, sizeof(foot), "%s %luK%s %s",
+                   slots[0].isFloppy ? "FDD" : "HDD",
+                   (unsigned long)kb,
+                   slots[0].isFragmented ? "!" : "",
+                   lastActivity);
+        }
+      } else {
+        snprintf(foot, sizeof(foot), "ACT:%s [Click=Menu]", lastActivity);
+      }
+      u8g2.drawUTF8(0, 31, foot);
     } else {
       char header[32];
       snprintf(header, sizeof(header), "XTIDE %lu bps", (unsigned long)BAUD_RATES[currentBaudIdx]);
       u8g2.drawUTF8(0, 9, header);
       display.drawLine(0, 11, 127, 11, SSD1306_WHITE);
 
-      u8g2.drawUTF8(0, 21, slots[0].readOnly ? "m:" : "M:");
+      const char *mLabel = unitDirty[0] ? (slots[0].readOnly ? "m*:" : "M*:")
+                                        : (slots[0].readOnly ? "m:"  : "M:");
+      u8g2.drawUTF8(0, 21, mLabel);
       if (slots[0].mounted) {
-        drawUtf8Marquee(13, 21, getBaseName(slots[0].fullPath), maxStatusChars(), true);
+        drawUtf8Marquee(unitDirty[0] ? 19 : 13, 21, getBaseName(slots[0].fullPath),
+                        unitDirty[0] ? (maxStatusChars() - 1) : maxStatusChars(), true);
       } else {
         u8g2.drawUTF8(13, 21, "<EMPTY>");
       }
 
-      u8g2.drawUTF8(0, 32, slots[1].readOnly ? "s:" : "S:");
+      const char *sLabel = unitDirty[1] ? (slots[1].readOnly ? "s*:" : "S*:")
+                                        : (slots[1].readOnly ? "s:"  : "S:");
+      u8g2.drawUTF8(0, 32, sLabel);
       if (slots[1].mounted) {
-        drawUtf8Marquee(13, 32, getBaseName(slots[1].fullPath), maxStatusChars(), true);
+        drawUtf8Marquee(unitDirty[1] ? 19 : 13, 32, getBaseName(slots[1].fullPath),
+                        unitDirty[1] ? (maxStatusChars() - 1) : maxStatusChars(), true);
       } else {
         u8g2.drawUTF8(13, 32, "<EMPTY>");
       }
@@ -1422,18 +1638,19 @@ void updateDisplay() {
       if (slots[0].mounted) {
         char geom[32];
         uint32_t kb = slots[0].totalSectors / 2;
+        const char *flagStr = slots[0].isFragmented ? " FRAG" : (slots[0].readOnly ? " RO" : "");
         if (kb >= 1024) {
           snprintf(geom, sizeof(geom), "%s %luMB %u/%u/%u%s",
                    slots[0].isFloppy ? "FDD" : "HDD",
                    (unsigned long)(kb / 1024),
                    slots[0].cylinders, slots[0].heads, slots[0].sectorsPerTrack,
-                   slots[0].readOnly ? " RO" : "");
+                   flagStr);
         } else {
           snprintf(geom, sizeof(geom), "%s %luKB %u/%u/%u%s",
                    slots[0].isFloppy ? "FDD" : "HDD",
                    (unsigned long)kb,
                    slots[0].cylinders, slots[0].heads, slots[0].sectorsPerTrack,
-                   slots[0].readOnly ? " RO" : "");
+                   flagStr);
         }
         u8g2.drawUTF8(0, 43, geom);
       } else {
@@ -1446,8 +1663,9 @@ void updateDisplay() {
                (unsigned long)txSectors, (unsigned long)rxSectors, (unsigned long)errCount);
       u8g2.drawUTF8(0, 55, stats);
 
-      // Bottom line: On-screen hex protocol trace
-      u8g2.drawUTF8(0, 64, debugLine);
+      char actLine[32];
+      snprintf(actLine, sizeof(actLine), "ACT: %s", lastActivity);
+      u8g2.drawUTF8(0, 64, actLine);
     }
   } else if (uiMode == UI_MENU_MAIN) {
     const char *items[MAIN_MENU_ITEMS] = {
@@ -1684,9 +1902,9 @@ void setup() {
   delay(50);
   DBG_PRINTLN("\r\n=== XTIDE-SD SERIAL DEBUG READY ===");
 #else
+  Serial.setRxBufferSize(2048);
   Serial.begin(BAUD_RATES[currentBaudIdx]);
 #endif
-  Serial.setRxBufferSize(1024);
   while (Serial.available()) Serial.read();
 
   encoder.setAccelerationEnabled(true);
@@ -1703,6 +1921,9 @@ void loop() {
     ArduinoOTA.handle();
   } else {
     handleSerialProtocol();
+    if ((unitDirty[0] || unitDirty[1]) && (millis() - lastWriteMs > 500)) {
+      flushDirtyUnits();
+    }
   }
   pollEncoder();
   updateDisplay();

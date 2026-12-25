@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 650" width="880" height="650" font-family="monospace">
+  <defs>
+    <marker id="arrow-r" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-l" markerWidth="8" markerHeight="8" refX="1" refY="4" orient="auto">
+      <path d="M8,1 L1,4 L8,7 Z" fill="#334155"/>
+    </marker>
+    <marker id="arrow-5v" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#dc2626"/>
+    </marker>
+    <marker id="arrow-3v" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0,1 L7,4 L0,7 Z" fill="#2563eb"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="880" height="650" fill="#f8fafc" rx="10"/>
+
+  <!-- Main NodeMCU Container -->
+  <rect x="28" y="24" width="540" height="598" fill="#e2e8f0" stroke="#475569" stroke-width="2" rx="8"/>
+  <text x="298" y="54" text-anchor="middle" font-size="16" font-weight="bold" fill="#0f172a">NODEMCU v2 / v3 (ESP8266)</text>
+  <line x1="48" y1="68" x2="548" y2="68" stroke="#94a3b8" stroke-width="1"/>
+
+  <!-- Power Rails -->
+  <rect x="52" y="84" width="118" height="26" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5" rx="4"/>
+  <text x="111" y="101" text-anchor="middle" font-size="12" font-weight="bold" fill="#b91c1c">VU (5V USB)</text>
+
+  <rect x="184" y="84" width="118" height="26" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5" rx="4"/>
+  <text x="243" y="101" text-anchor="middle" font-size="12" font-weight="bold" fill="#1d4ed8">3V3 Rail</text>
+
+  <rect x="316" y="84" width="118" height="26" fill="#f1f5f9" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="375" y="101" text-anchor="middle" font-size="12" font-weight="bold" fill="#334155">GND</text>
+
+  <!-- OLED Pins -->
+  <rect x="52" y="136" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="153" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D3 / GPIO0</text>
+  <text x="200" y="153" font-size="12" fill="#1e293b">I2C SDA (10k Pull-Up)</text>
+  <line x1="364" y1="149" x2="594" y2="149" stroke="#334155" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-r)"/>
+
+  <rect x="52" y="170" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="187" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D4 / GPIO2</text>
+  <text x="200" y="187" font-size="12" fill="#1e293b">I2C SCL (10k Pull-Up)</text>
+  <line x1="364" y1="183" x2="594" y2="183" stroke="#334155" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-r)"/>
+
+  <!-- MicroSD SPI Pins -->
+  <rect x="52" y="224" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="241" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D5 / GPIO14</text>
+  <text x="200" y="241" font-size="12" fill="#1e293b">SPI SCK</text>
+  <line x1="264" y1="237" x2="594" y2="237" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow-r)"/>
+
+  <rect x="52" y="256" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="273" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D6 / GPIO12</text>
+  <text x="200" y="273" font-size="12" fill="#1e293b">SPI MISO</text>
+  <line x1="272" y1="269" x2="594" y2="269" stroke="#334155" stroke-width="1.5" marker-start="url(#arrow-l)"/>
+
+  <rect x="52" y="288" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="305" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D7 / GPIO13</text>
+  <text x="200" y="305" font-size="12" fill="#1e293b">SPI MOSI</text>
+  <line x1="272" y1="301" x2="594" y2="301" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow-r)"/>
+
+  <rect x="52" y="320" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="337" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D8 / GPIO15</text>
+  <text x="200" y="337" font-size="12" fill="#1e293b">SPI CS (10k Pull-Down)</text>
+  <line x1="368" y1="333" x2="594" y2="333" stroke="#334155" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-r)"/>
+
+  <!-- Rotary Encoder Pins -->
+  <rect x="52" y="374" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="391" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D1 / GPIO5</text>
+  <text x="200" y="391" font-size="12" fill="#1e293b">Encoder CLK (S1)</text>
+  <line x1="326" y1="387" x2="594" y2="387" stroke="#334155" stroke-width="1.5" stroke-dasharray="4,3" marker-start="url(#arrow-l)"/>
+
+  <rect x="52" y="406" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="423" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D2 / GPIO4</text>
+  <text x="200" y="423" font-size="12" fill="#1e293b">Encoder DT (S2)</text>
+  <line x1="318" y1="419" x2="594" y2="419" stroke="#334155" stroke-width="1.5" stroke-dasharray="4,3" marker-start="url(#arrow-l)"/>
+
+  <rect x="52" y="438" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="455" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">D0 / GPIO16</text>
+  <text x="200" y="455" font-size="12" fill="#1e293b">Encoder SW (10k Ext Pull-Up)</text>
+  <line x1="404" y1="451" x2="594" y2="451" stroke="#334155" stroke-width="1.5" stroke-dasharray="4,3" marker-start="url(#arrow-l)"/>
+
+  <!-- UART0 + Jumper + 330 Ohm Series Resistor -->
+  <rect x="52" y="502" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="519" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">TX / GPIO1</text>
+  <text x="198" y="519" font-size="12" fill="#1e293b">UART0 TX</text>
+  <line x1="262" y1="515" x2="292" y2="515" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow-r)"/>
+  <rect x="294" y="503" width="114" height="24" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="351" y="519" text-anchor="middle" font-size="11" fill="#0f172a">Jumper/Switch</text>
+  <line x1="408" y1="515" x2="594" y2="515" stroke="#334155" stroke-width="1.5" marker-end="url(#arrow-r)"/>
+
+  <rect x="52" y="546" width="136" height="26" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="120" y="563" text-anchor="middle" font-size="12" font-weight="bold" fill="#0f172a">RX / GPIO3</text>
+  <text x="198" y="563" font-size="12" fill="#1e293b">UART0 RX</text>
+  <line x1="264" y1="559" x2="294" y2="559" stroke="#334155" stroke-width="1.5" marker-start="url(#arrow-l)"/>
+  <rect x="294" y="547" width="114" height="24" fill="#ffffff" stroke="#475569" stroke-width="1.5" rx="4"/>
+  <text x="351" y="563" text-anchor="middle" font-size="11" fill="#0f172a">Jumper/Switch</text>
+  <line x1="408" y1="559" x2="436" y2="559" stroke="#334155" stroke-width="1.5"/>
+  <!-- 330 Ohm Series Resistor -->
+  <rect x="436" y="547" width="96" height="24" fill="#fef3c7" stroke="#d97706" stroke-width="1.5" rx="4"/>
+  <text x="484" y="563" text-anchor="middle" font-size="11" font-weight="bold" fill="#92400e">330 Ω Series</text>
+  <line x1="532" y1="559" x2="594" y2="559" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- VU 5V Power Line to MAX232 -->
+  <path d="M 111 84 L 111 40 L 724 40 L 724 486" fill="none" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#arrow-5v)"/>
+  <rect x="580" y="28" width="130" height="20" fill="#fef2f2" stroke="#dc2626" stroke-width="1" rx="3"/>
+  <text x="645" y="42" text-anchor="middle" font-size="11" font-weight="bold" fill="#b91c1c">VU (5V) -&gt; VCC</text>
+
+  <!-- Right-Side Peripheral Blocks -->
+  <!-- OLED Block -->
+  <rect x="596" y="124" width="256" height="82" fill="#ffffff" stroke="#475569" stroke-width="1.8" rx="6"/>
+  <text x="724" y="156" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">OLED Display (SSD1306)</text>
+  <text x="724" y="176" text-anchor="middle" font-size="11" fill="#475569">128x32 / 128x64 I2C (3.3V)</text>
+  <text x="724" y="193" text-anchor="middle" font-size="11" fill="#2563eb">VCC: 3V3 | GND: GND</text>
+
+  <!-- MicroSD Block -->
+  <rect x="596" y="218" width="256" height="134" fill="#ffffff" stroke="#475569" stroke-width="1.8" rx="6"/>
+  <text x="724" y="266" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">MicroSD Module</text>
+  <text x="724" y="286" text-anchor="middle" font-size="11" fill="#475569">(3.3V Regulator Bypass)</text>
+  <text x="724" y="306" text-anchor="middle" font-size="11" fill="#2563eb">VCC: 3V3 (or VU 5V)</text>
+  <text x="724" y="324" text-anchor="middle" font-size="11" fill="#475569">GND: GND</text>
+
+  <!-- Rotary Encoder Block -->
+  <rect x="596" y="366" width="256" height="104" fill="#ffffff" stroke="#475569" stroke-width="1.8" rx="6"/>
+  <text x="724" y="404" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">Rotary Encoder (KY-040)</text>
+  <text x="724" y="424" text-anchor="middle" font-size="11" fill="#475569">CLK=D1 | DT=D2 | SW=D0</text>
+  <text x="724" y="444" text-anchor="middle" font-size="11" fill="#2563eb">+ : 3V3 | GND : GND</text>
+
+  <!-- MAX232 Module Block -->
+  <rect x="596" y="488" width="256" height="94" fill="#ffffff" stroke="#475569" stroke-width="1.8" rx="6"/>
+  <text x="724" y="510" text-anchor="middle" font-size="13" font-weight="bold" fill="#0f172a">MAX232 Transceiver (5V)</text>
+  <text x="606" y="530" font-size="11" fill="#1e293b">T1IN  &lt;- TX (GPIO1)</text>
+  <text x="606" y="548" font-size="11" fill="#1e293b">R1OUT -&gt; 330 Ω -&gt; RX (GPIO3)</text>
+  <text x="606" y="568" font-size="11" font-weight="bold" fill="#b91c1c">VCC: VU (5V) | GND: GND</text>
+
+  <!-- RS-232 Cable & DE-9 Connector -->
+  <line x1="724" y1="582" x2="724" y2="606" stroke="#334155" stroke-width="1.8"/>
+  <rect x="596" y="592" width="256" height="50" fill="#e2e8f0" stroke="#475569" stroke-width="1.8" rx="6"/>
+  <text x="724" y="611" text-anchor="middle" font-size="11" font-weight="bold" fill="#0f172a">DE-9 Female (Null-Modem)</text>
+  <text x="724" y="626" text-anchor="middle" font-size="10" fill="#1e293b">Pin 2(RX)&lt;-T1OUT | Pin 3(TX)-&gt;R1IN | Pin 5=GND</text>
+  <text x="724" y="638" text-anchor="middle" font-size="10" fill="#475569">Loopbacks: 4-6-1 &amp; 7-8</text>
+</svg>
+
