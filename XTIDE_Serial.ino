@@ -88,6 +88,58 @@ inline int  menuBaselineOff()  { return is32px() ? 7 : 9; }
 inline int  maxRowChars()      { return is32px() ? 24 : 20; }
 inline int  maxStatusChars()   { return is32px() ? 23 : 19; }
 
+
+void showBootLogo() {
+  display.clearDisplay();
+  u8g2.setFontMode(1);
+  u8g2.setForegroundColor(SSD1306_WHITE);
+
+  if (is32px()) {
+    // 128x32 Layout: 24x24 Drive Icon on Left + Bold Title & Tagline
+    int ix = 4, iy = 4;
+    display.drawRoundRect(ix, iy, 24, 24, 2, SSD1306_WHITE);
+    display.fillRect(ix + 5, iy, 14, 8, SSD1306_WHITE);      // Top shutter
+    display.fillRect(ix + 14, iy + 2, 3, 4, SSD1306_BLACK);  // Shutter slot
+    display.drawRect(ix + 5, iy + 13, 14, 11, SSD1306_WHITE);// Disk label
+    display.drawFastHLine(ix + 7, iy + 16, 10, SSD1306_WHITE);
+    display.drawFastHLine(ix + 7, iy + 19, 10, SSD1306_WHITE);
+
+    // Bold title & subtitle
+    u8g2.setFont(u8g2_font_helvB12_tr);
+    u8g2.drawUTF8(34, 17, "XTIDE-SD");
+    u8g2.setFont(FONT_32);
+    u8g2.drawUTF8(35, 27, "Serial Drive Emu");
+  } else {
+    // 128x64 Layout: Centered Icon + Framed Retro Banner
+    int ix = 50, iy = 3;
+    display.drawRoundRect(ix, iy, 28, 26, 3, SSD1306_WHITE);
+    display.fillRect(ix + 6, iy, 16, 9, SSD1306_WHITE);      // Top shutter
+    display.fillRect(ix + 17, iy + 2, 3, 5, SSD1306_BLACK);  // Shutter slot
+    display.drawRect(ix + 6, iy + 14, 16, 12, SSD1306_WHITE);// Disk label
+    display.drawFastHLine(ix + 8, iy + 17, 12, SSD1306_WHITE);
+    display.drawFastHLine(ix + 8, iy + 20, 12, SSD1306_WHITE);
+
+    // Title & divider lines
+    u8g2.setFont(u8g2_font_helvB14_tr);
+    u8g2.drawUTF8(23, 46, "XTIDE-SD");
+    display.drawFastHLine(12, 50, 104, SSD1306_WHITE);
+    u8g2.setFont(FONT_32);
+    u8g2.drawUTF8(17, 60, "Serial Drive Emu");
+  }
+
+  display.display();
+
+  // Hold splash for 1.5s, or skip immediately if encoder is turned/clicked
+  unsigned long start = millis();
+  while (millis() - start < 1500) {
+    if (encoder.getValue() != 0 || encoder.getButton() != ClickEncoder::Open) {
+      break;
+    }
+    delay(10);
+    yield();
+  }
+}
+
 void applyDisplayMode() {
   display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR);
   display.ssd1306_command(SSD1306_SETMULTIPLEX);
@@ -1896,6 +1948,9 @@ void setup() {
 
   loadConfig();
   applyDisplayMode();
+
+  showBootLogo();
+  delay(500);
 
 #if SERIAL_DEBUG
   Serial.begin(115200);
