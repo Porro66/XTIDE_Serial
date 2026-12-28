@@ -1,12 +1,14 @@
 /*
  * XTIDE Universal BIOS (XUB) Serial Drive Server - ESP8266 / NodeMCU Firmware
- * Enhanced Final Release Edition:
+ * Enhanced Final Release Edition (180° OLED + Virtual MBR Floppy-as-HDD Boot):
  *   - 100% Byte-for-Byte match to official XUB serdrive (SerialServer.asm & image.cpp)
  *   - 4 practical XUB F6-compatible baud rates: 9600, 28800, 57600, 115200 bps
  *   - Static 16 KB RAM burst buffer + 8192-byte RX ring buffer + inter-sector WR ACK
  *   - 500 ms idle-deferred SD flush with visual M*: / S*: dirty-buffer indicator
  *   - SD contiguous cluster verification on mount ([FRAG!] alert if fragmented)
+ *   - Virtual MBR + RAM VBR patching for floppy images (boots as C: & preserves D>>C)
  *   - Runtime switchable 128x32 (5x7 Cyrillic font, 4 lines) & 128x64 (6x12 Cyrillic font, 6 lines)
+ *   - 180-degree rotated OLED display output
  *   - OLED resolution & settings persisted to /XTIDE.INI
  *   - Hardware-agnostic rotary encoder handling via ClickEncoder + Ticker
  *   - Multi-level nested directory navigation + UTF-8 Long Filenames (SdFat v2)
@@ -88,7 +90,6 @@ inline int  menuBaselineOff()  { return is32px() ? 7 : 9; }
 inline int  maxRowChars()      { return is32px() ? 24 : 20; }
 inline int  maxStatusChars()   { return is32px() ? 23 : 19; }
 
-
 void showBootLogo() {
   display.clearDisplay();
   u8g2.setFontMode(1);
@@ -146,6 +147,7 @@ void applyDisplayMode() {
   display.ssd1306_command(is32px() ? 0x1F : 0x3F);
   display.ssd1306_command(SSD1306_SETCOMPINS);
   display.ssd1306_command(is32px() ? 0x02 : 0x12);
+  display.setRotation(2); // Rotate display 180 degrees
   u8g2.begin(display);
   u8g2.setFont(is32px() ? FONT_32 : FONT_64);
   u8g2.setFontMode(1);
@@ -299,7 +301,7 @@ void wakeDisplay() {
 }
 
 // ============================================================================
-// GEOMETRY & FLOPPY DETECTION (Exact match to image.cpp floppyInfos[])
+// GEOMETRY, FLOPPY DETECTION & VIRTUAL MBR SYNTHESIS
 // ============================================================================
 struct FloppyGeom { uint32_t sectors; uint16_t cyl; uint8_t head; uint8_t spt; uint8_t ftype; };
 const FloppyGeom FLOPPY_TABLE[] = {
@@ -313,20 +315,61 @@ const FloppyGeom FLOPPY_TABLE[] = {
   {  163840 / 512, 40, 1,  8, 0 }  // 160KB 5.25"
 };
 
+// Minimal x86 MBR bootstrap (loads active partition VBR to 0000:7C00 and jumps to it)
+const uint8_t VIRTUAL_MBR_CODE[64] = {
+  0x33, 0xC0, 0x8E, 0xD0, 0xBC, 0x00, 0x7C, 0x8E, 0xD8, 0x8E, 0xC0, 0xBE, 0xBE, 0x7D, 0xB9, 0x04,
+  0x00, 0x80, 0x3C, 0x80, 0x74, 0x09, 0x83, 0xC6, 0x10, 0xE2, 0xF5, 0xCD, 0x18, 0xEB, 0xFE, 0x8B,
+  0x14, 0x8B, 0x4C, 0x02, 0xB8, 0x01, 0x02, 0xBB, 0x00, 0x7C, 0xCD, 0x13, 0x72, 0xFE, 0xEA, 0x00,
+  0x7C, 0x00, 0x00
+};
+
+void buildVirtualMbr(uint8_t *buf, const struct DiskSlot &slot) {
+  memset(buf, 0, SECTOR_SIZE);
+  memcpy(buf, VIRTUAL_MBR_CODE, sizeof(VIRTUAL_MBR_CODE));
+
+  // Partition 1 entry at offset 0x1BE (446)
+  uint8_t *p1 = &buf[0x1BE];
+  p1[0] = 0x80; // Bootable / Active flag
+  p1[1] = 0x00; // Start Head = 0
+  p1[2] = 0x02; // Start Sector = 2 (LBA 1)
+  p1[3] = 0x00; // Start Cylinder = 0
+  p1[4] = 0x01; // Partition Type = 0x01 (FAT12)
+
+  uint8_t endCyl  = (uint8_t)(slot.cylinders - 1);
+  uint8_t endHead = (uint8_t)(slot.heads - 1);
+  uint8_t endSec  = (uint8_t)(slot.sectorsPerTrack & 0x3F);
+  p1[5] = endHead;
+  p1[6] = endSec;
+  p1[7] = endCyl;
+
+  uint32_t startLba = 1;
+  uint32_t partSecs = slot.totalSectors - 1; // Real floppy sector count
+  memcpy(&p1[8],  &startLba, 4);
+  memcpy(&p1[12], &partSecs, 4);
+
+  buf[510] = 0x55;
+  buf[511] = 0xAA;
+}
+
 void computeGeometry(struct DiskSlot &slot, uint64_t fileSize) {
   slot.totalSectors = (uint32_t)(fileSize / SECTOR_SIZE);
   slot.isFloppy = false;
-  slot.floppyType = 0;
+  slot.floppyType = 0xFF; // 0xFF = Standard HDD
+
+  // Keep exact floppy CHS geometry so FAT12 BPB matches,
+  // but report as HDD with +1 virtual MBR sector at LBA 0 so XUB keeps D>>C swap
+  // and MS-DOS can boot cleanly from the floppy image as C:
   for (size_t i = 0; i < sizeof(FLOPPY_TABLE) / sizeof(FLOPPY_TABLE[0]); i++) {
     if (slot.totalSectors == FLOPPY_TABLE[i].sectors) {
-      slot.isFloppy = true;
       slot.cylinders = FLOPPY_TABLE[i].cyl;
       slot.heads = FLOPPY_TABLE[i].head;
       slot.sectorsPerTrack = FLOPPY_TABLE[i].spt;
       slot.floppyType = FLOPPY_TABLE[i].ftype;
+      slot.totalSectors += 1; // +1 virtual MBR sector at LBA 0
       return;
     }
   }
+
   slot.sectorsPerTrack = 63;
   slot.heads = 16;
   uint32_t cyl = slot.totalSectors / (16 * 63);
@@ -830,11 +873,31 @@ void handleSerialProtocol() {
       return;
     }
 
-    slots[unit].file.seek((uint64_t)lba * SECTOR_SIZE);
+    bool isVirtualMbrDisk = (slots[unit].floppyType != 0xFF);
+
     for (uint16_t s = 0; s < count; s++) {
-      if (slots[unit].file.read(sectorBuf, SECTOR_SIZE) != SECTOR_SIZE) {
-        memset(sectorBuf, 0, SECTOR_SIZE);
+      uint32_t currentLba = lba + s;
+
+      if (isVirtualMbrDisk && currentLba == 0) {
+        buildVirtualMbr(sectorBuf, slots[unit]);
+      } else {
+        uint32_t fileLba = isVirtualMbrDisk ? (currentLba - 1) : currentLba;
+        slots[unit].file.seek((uint64_t)fileLba * SECTOR_SIZE);
+        if (slots[unit].file.read(sectorBuf, SECTOR_SIZE) != SECTOR_SIZE) {
+          memset(sectorBuf, 0, SECTOR_SIZE);
+        }
+
+        // Patch VBR (LBA 1 on virtual-MBR disk) in RAM: HiddenSectors = 1, Drive = 0x80
+        if (isVirtualMbrDisk && currentLba == 1 &&
+            sectorBuf[510] == 0x55 && sectorBuf[511] == 0xAA) {
+          uint32_t hidden = 1;
+          memcpy(&sectorBuf[0x1C], &hidden, 4);
+          if (sectorBuf[0x26] == 0x29) {
+            sectorBuf[0x24] = 0x80;
+          }
+        }
       }
+
       uint16_t dChk = calcFletcher16(sectorBuf, SECTOR_SIZE);
       uint8_t chkOut[2] = { (uint8_t)(dChk & 0xFF), (uint8_t)(dChk >> 8) };
       writeSerialExact(sectorBuf, SECTOR_SIZE);
@@ -862,7 +925,9 @@ void handleSerialProtocol() {
       return;
     }
 
-    slots[unit].file.seek((uint64_t)lba * SECTOR_SIZE);
+    bool isVirtualMbrDisk = (slots[unit].floppyType != 0xFF);
+    uint32_t startFileLba = isVirtualMbrDisk ? (lba > 0 ? lba - 1 : 0) : lba;
+    slots[unit].file.seek((uint64_t)startFileLba * SECTOR_SIZE);
 
     uint16_t buffered = 0;
     for (uint16_t s = 0; s < count; s++) {
@@ -885,8 +950,12 @@ void handleSerialProtocol() {
       }
 
       writeSerialExact(cBytes, 2);
-      buffered++;
       rxSectors++;
+
+      // Ignore writes to virtual LBA 0 MBR; only write real sectors (LBA >= 1)
+      if (!(isVirtualMbrDisk && (lba + s) == 0)) {
+        buffered++;
+      }
 
       if (s + 1 < count) {
         uint8_t ackByte = 0;
@@ -899,14 +968,16 @@ void handleSerialProtocol() {
       }
 
       if (buffered == MAX_RAM_SECTORS || (s + 1 == count)) {
-        size_t bytesToWrite = (size_t)buffered * SECTOR_SIZE;
-        if (slots[unit].file.write(writeBurstBuf, bytesToWrite) != bytesToWrite) {
-          errCount++;
-          snprintf(lastActivity, sizeof(lastActivity), "SD WR ERR");
-          uiDirty = true;
-          return;
+        if (buffered > 0) {
+          size_t bytesToWrite = (size_t)buffered * SECTOR_SIZE;
+          if (slots[unit].file.write(writeBurstBuf, bytesToWrite) != bytesToWrite) {
+            errCount++;
+            snprintf(lastActivity, sizeof(lastActivity), "SD WR ERR");
+            uiDirty = true;
+            return;
+          }
+          buffered = 0;
         }
-        buffered = 0;
       }
     }
 
@@ -916,6 +987,7 @@ void handleSerialProtocol() {
     uiDirty = true;
   }
 }
+//-- part 2---------
 // ============================================================================
 // ON-DEMAND WI-FI SCANNER, STA/AP MANAGER, TWO-WAY WEB FILE MANAGER & OTA
 // ============================================================================
@@ -1643,16 +1715,18 @@ void updateDisplay() {
 
       char foot[36];
       if (slots[0].mounted) {
-        uint32_t kb = slots[0].totalSectors / 2;
+        bool isFddImg = (slots[0].floppyType != 0xFF);
+        uint32_t realSecs = isFddImg ? (slots[0].totalSectors - 1) : slots[0].totalSectors;
+        uint32_t kb = realSecs / 2;
         if (kb >= 1024) {
           snprintf(foot, sizeof(foot), "%s %luM%s %s",
-                   slots[0].isFloppy ? "FDD" : "HDD",
+                   isFddImg ? "FDD" : "HDD",
                    (unsigned long)(kb / 1024),
                    slots[0].isFragmented ? "!" : "",
                    lastActivity);
         } else {
           snprintf(foot, sizeof(foot), "%s %luK%s %s",
-                   slots[0].isFloppy ? "FDD" : "HDD",
+                   isFddImg ? "FDD" : "HDD",
                    (unsigned long)kb,
                    slots[0].isFragmented ? "!" : "",
                    lastActivity);
@@ -1689,17 +1763,19 @@ void updateDisplay() {
 
       if (slots[0].mounted) {
         char geom[32];
-        uint32_t kb = slots[0].totalSectors / 2;
+        bool isFddImg = (slots[0].floppyType != 0xFF);
+        uint32_t realSecs = isFddImg ? (slots[0].totalSectors - 1) : slots[0].totalSectors;
+        uint32_t kb = realSecs / 2;
         const char *flagStr = slots[0].isFragmented ? " FRAG" : (slots[0].readOnly ? " RO" : "");
         if (kb >= 1024) {
           snprintf(geom, sizeof(geom), "%s %luMB %u/%u/%u%s",
-                   slots[0].isFloppy ? "FDD" : "HDD",
+                   isFddImg ? "FDD" : "HDD",
                    (unsigned long)(kb / 1024),
                    slots[0].cylinders, slots[0].heads, slots[0].sectorsPerTrack,
                    flagStr);
         } else {
           snprintf(geom, sizeof(geom), "%s %luKB %u/%u/%u%s",
-                   slots[0].isFloppy ? "FDD" : "HDD",
+                   isFddImg ? "FDD" : "HDD",
                    (unsigned long)kb,
                    slots[0].cylinders, slots[0].heads, slots[0].sectorsPerTrack,
                    flagStr);
