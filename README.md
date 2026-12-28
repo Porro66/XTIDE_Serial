@@ -25,44 +25,6 @@ This design uses **Hardware HSPI** for the MicroSD card (powered from **`3V3`**)
 ---
 
 ## 3. Complete Pin-to-Pin Connection Table
-+-----------------------------------------------------------------------------+
-|                        NODEMCU v2 / v3 (ESP8266)                            |
-|                                                                             |
-|  [3V3] ---------------------------------------------------+-----------+     |
-|                                                                       |     |
-|  [GND] -----+---------------+---------------+-------------+---------------+ |
-|             |               |               |             |               | |
-|  [D3 / GPIO0]  --- I2C SDA (10k Pull-Up) -->| OLED        |               | |
-|  [D4 / GPIO2]  --- I2C SCL (10k Pull-Up) -->| (SSD1306)   |               | |
-|             |                               +-------------+               | |
-|             |                                             |               | |
-|  [D5 / GPIO14] --- SPI SCK ------------------------------>| MicroSD       | |
-|  [D6 / GPIO12] --- SPI MISO <-----------------------------| Module        | |
-|  [D7 / GPIO13] --- SPI MOSI ----------------------------->| (3.3V Supply) | |
-|  [D8 / GPIO15] --- SPI CS (10k Pull-Down) --------------->|               | |
-|             |                                             +---------------+ |
-|             |                                                             | |
-|             |                                             +---------------+ |
-|  [D1 / GPIO5]  --- Encoder CLK (S1) <--------------------| Rotary         | |
-|  [D2 / GPIO4]  --- Encoder DT  (S2) <--------------------| Encoder        | |
-|  [D0 / GPIO16] --- Encoder SW  (10k Ext Pull-Up) <-------| (KY-040)       | |
-|             |                                             +---------------+ |
-|             |                                                             | |
-|  [TX / GPIO1]  --- UART0 TX ---> [Jumper/Switch] ------->| MAX232 (5V)    | |
-|  [RX / GPIO3]  --- UART0 RX <--- [Jumper/Switch] <-[330Ω]| VCC=VU (5V)    | |
-+------------------------------------------------------------+----------------+
-                                                                  |
-                                                         [RS-232 +/-9V]
-                                                                  |
-                                                                  v
-                                                   +-----------------------------+
-                                                   |   DE-9 Female (Null-Modem)  |
-                                                   |   Pin 2 (RX) <- MAX232 T1   |
-                                                   |   Pin 3 (TX) -> MAX232 R1   |
-                                                   |   Pin 5 (GND)               |
-                                                   |   Loopbacks: 4-6-1 & 7-8    |
-                                                   +-----------------------------+
-
 
 | NodeMCU Pin | ESP8266 GPIO | Target Component | Target Pin | Electrical / Boot Note |
 | :--- | :--- | :--- | :--- | :--- |
