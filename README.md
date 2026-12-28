@@ -18,7 +18,7 @@ A standalone, Gotek-style **XTIDE Universal BIOS (XUB) Serial Drive Server** bui
 
 ## 2. System Block Diagram & Pin Assignment
 
-![wiring diagram] (wiring-diagram.jpg) 
+![wiring-diagram.jpg](https://github.com/Porro66/XTIDE_Serial/blob/main/wiring-diagram.jpg) 
 This design uses **Hardware HSPI** for the MicroSD card (powered from **`3V3`**), **Hardware `UART0`** for the 5 V MAX232 transceiver (with a **330 Ω series protection resistor** on `RX`), **`D3`/`D4`** for the I2C OLED display, and **`D1`/`D2`/`D0`** for the rotary encoder.
 
 ---
