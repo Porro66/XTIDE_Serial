@@ -1,3 +1,6 @@
+# Note from author
+This project created in tight collaboration with the standard Google's free AI. AI is a truly fine instrument as all other human's creations starting with sticks, rocks and wheels.
+
 # XTIDE Serial Drive Server (NodeMCU ESP8266)
 
 A standalone, Gotek-style **XTIDE Universal BIOS (XUB) Serial Drive Server** built on a NodeMCU (ESP8266), MAX232 RS-232 transceiver (powered at 5 V via `VU`), MicroSD card module (powered at 3.3 V via `3V3`), I2C OLED display, and rotary encoder. It emulates a host PC running `SerDrive.exe` at up to **115,200 bps** (~10.5 KB/s raw, ~9.7 KB/s FAT16 file throughput), allowing vintage PCs to mount, boot, and write to flat disk/floppy images (`.img` / `.ima` / `.dsk`) over a serial COM port.
