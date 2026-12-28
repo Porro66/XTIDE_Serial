@@ -1,5 +1,5 @@
 # Note from author
-This project created in tight collaboration with the standard Google's free AI. AI is a truly fine instrument as all other human's creations starting with sticks, rocks and wheels.
+This project created in a tight collaboration with the standard Google's free AI. AI is a truly fine instrument as all other human's creations starting with sticks, rocks and wheels.
 
 # XTIDE Serial Drive Server (NodeMCU ESP8266)
 
